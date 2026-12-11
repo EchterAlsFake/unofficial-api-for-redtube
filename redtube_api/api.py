@@ -35,13 +35,18 @@ import chompjs
 import asyncio
 import argparse
 
+from redtube_api.modules.account import (
+    ORIGIN, AccountReader, SessionCookies, dashboard_endpoints, dashboard_page,
+    dashboard_rows, profile_url, recent_rows,
+)
 from redtube_api.modules import errors as provider_errors
 from base_api import append_url_path, profile_base_url, update_url_query
 from base_api.modules.provider import fetch_content, download_errors, download_hls
 from base_api.modules.logger import configure_app_logging, get_logger
 
 from base_api.modules.static_functions import str_to_bool
-from typing import AsyncGenerator, ClassVar
+from http.cookiejar import CookieJar
+from typing import AsyncGenerator, ClassVar, Literal
 from dataclasses import dataclass
 from curl_cffi import AsyncSession
 from selectolax.lexbor import LexborHTMLParser
@@ -885,20 +890,103 @@ class Channel(UserHelper):
     LAYOUT_ANCHORS: ClassVar[tuple[str, ...]] = ("#profileInfo", ".main-information")
 
 
+def _subscribed_creator(*, url, **fields):
+    kind = urlsplit(url).path.strip("/").split("/", 1)[0]
+    models = {"amateur": Amateur, "amateurs": Amateur, "pornstar": Pornstar,
+              "pornstars": Pornstar, "channel": Channel, "channels": Channel}
+    return models[kind](url=url, **fields)
+
+
+class Account:
+    """Read the signed-in account using request-scoped RedTube cookies."""
+
+    def __init__(self, core: BaseCore, cookies: SessionCookies):
+        self._reader = AccountReader(core, cookies)
+
+    async def verify_session(self) -> None:
+        profile_url(await self._reader.fetch_text(ORIGIN + "/"))
+
+    def copy_session_cookies(self) -> CookieJar:
+        return self._reader.copy_cookies()
+
+    def clear_session(self) -> None:
+        self._reader.clear()
+
+    def _recent(self, path, pages, iterator_config, start_page):
+        def page_url(page):
+            url = f"{ORIGIN}/recently_viewed/{path}"
+            return url if page == 1 else update_url_query(url, page=page)
+
+        return paginated_stream(
+            core=self._reader, constructor=Video, item_extractor=recent_rows,
+            iterator_config=iterator_config or make_iterator_config(load_specific_sources=()),
+            pages=pages, start_page=start_page, page_url=page_url,
+            page_info=partial(linked_page, page_url=page_url), verify_first=True,
+        )
+
+    def get_history(self, pages: int | str = 1, iterator_config: IteratorConfig | None = None,
+                    *, start_page: int = 1) -> ScrapeStream[Video]:
+        return self._recent("history", pages, iterator_config, start_page)
+
+    def get_liked_videos(self, pages: int | str = 1, iterator_config: IteratorConfig | None = None,
+                         *, start_page: int = 1) -> ScrapeStream[Video]:
+        return self._recent("liked_videos", pages, iterator_config, start_page)
+
+    async def _dashboard(self, tabs, pages, iterator_config, start_page):
+        url = profile_url(await self._reader.fetch_text(ORIGIN + "/"))
+        endpoints = dashboard_endpoints(await self._reader.fetch_text(url))
+        for tab, selection, model in tabs:
+            stream = paginated_stream(
+                core=self._reader, constructor=model, item_extractor=partial(dashboard_rows, tab=tab),
+                page_url=lambda page: update_url_query(endpoints[tab], f=selection, page=page),
+                page_info=dashboard_page, verify_first=True, pages=pages, start_page=start_page,
+                iterator_config=iterator_config or make_iterator_config(load_specific_sources=()),
+            )
+            async with stream:
+                async for result in stream:
+                    yield result
+
+    def get_favorites(self, pages: int | str = 1, iterator_config: IteratorConfig | None = None,
+                      *, start_page: int = 1) -> ScrapeStream[Video]:
+        validate_pagination(pages, start_page)
+        return ScrapeStream(self._dashboard([("videos", "favorited", Video)], pages, iterator_config, start_page))
+
+    def get_playlists(self, pages: int | str = 1, iterator_config: IteratorConfig | None = None,
+                      *, start_page: int = 1) -> ScrapeStream[Playlist]:
+        validate_pagination(pages, start_page)
+        return ScrapeStream(self._dashboard([("playlists", "my", Playlist)], pages, iterator_config, start_page))
+
+    def get_subscriptions(self, pages: int | str = 1, iterator_config: IteratorConfig | None = None,
+                          *, start_page: int = 1, kind: Literal["all", "pornstars", "channels"] = "all"
+                          ) -> ScrapeStream[Amateur | Pornstar | Channel]:
+        validate_pagination(pages, start_page)
+        if kind not in {"all", "pornstars", "channels"}:
+            raise ValueError("kind must be 'all', 'pornstars', or 'channels'")
+        tabs = [(tab, "recent", _subscribed_creator) for tab in ("pornstars", "channels") if kind in {"all", tab}]
+        return ScrapeStream(self._dashboard(tabs, pages, iterator_config, start_page))
+
+
 class Client:
     def __init__(self, core: BaseCore | None = None):
         if core is None:
             core = BaseCore()
         self.core = core
+        self.account: Account | None = None
         self.core.initialize_session()
         if getattr(self.core, "session", None) is not None:
             self.core.session.headers.update(HEADERS)
             self.core.session.cookies.update(COOKIES)
 
+    def get_account(self, cookies: SessionCookies) -> Account:
+        self.account = Account(self.core, cookies)
+        return self.account
+
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self.account is not None:
+            self.account.clear_session()
         await self.core.close()
 
     async def get_video(self, url: str, load_html: bool = True) -> Video:

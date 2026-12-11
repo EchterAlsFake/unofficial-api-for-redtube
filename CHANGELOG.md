@@ -1,3 +1,7 @@
+# 2.1.0 - 2026-12-11
+
+- Add cookie-authenticated account access for watch history, likes, favorites, playlists, and subscribed creators.
+
 # 2.0.1 - 2026-11-25
 
 - Remove preset cookies that asserted age or access status on new sessions.

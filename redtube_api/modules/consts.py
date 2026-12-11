@@ -18,15 +18,17 @@ COOKIES = {
 
 
 def extractor_html(html_content: str, base_url: str = "https://www.redtube.com") -> list:
-    videos_lol = []
     parser = LexborHTMLParser(html_content)
 
     # Ensure the parent element exists before querying its children
     stuff = parser.css_first("ul#playlist_videos") or parser.css_first("ul.videos_grid")
     if not stuff:
-        return videos_lol
+        return []
+    return extract_video_cards(stuff.css("li[data-video-id]"), base_url)
 
-    videos = stuff.css("li[data-video-id]")
+
+def extract_video_cards(videos, base_url):
+    videos_lol = []
 
     for video in videos:
         # Attributes from the main wrapper
