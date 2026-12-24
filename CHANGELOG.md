@@ -1,3 +1,9 @@
+# 2.2.0 — 2026-12-24
+
+- Retain views and rating percentages from video cards. Load the watch page separately from the HLS master playlist.
+- Use `await client.get_video(url, load_playback=False)` to defer stream resolution. The default call still loads playback. If you load `"html"` directly, request `await video.load_sources("playback")` before reading stream fields, or let `video.download()` resolve them.
+- Requires `eaf-base-api>=5.1.0`.
+
 # 2.1.0 - 2026-12-11
 
 - Add cookie-authenticated account access for watch history, likes, favorites, playlists, and subscribed creators.

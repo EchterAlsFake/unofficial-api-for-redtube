@@ -110,6 +110,12 @@ def extract_video_cards(videos, base_url):
             "pornstars_names": pornstars_names,
             "pornstars_urls": pornstars_urls,
         }
+        for stat in meta.css("span.info-views"):
+            value = stat.text(strip=True)
+            if value.endswith("%"):
+                video_data["rating_percent"] = value
+            elif value:
+                video_data["views"] = value
         if video_data["url"]:
             videos_lol.append(video_data)
 
